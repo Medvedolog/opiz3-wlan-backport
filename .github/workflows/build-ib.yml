@@ -665,6 +665,19 @@ jobs:
       - name: Build image
         working-directory: ib
         run: |
+          # make_ext4fs can leave unused inode bitmap bits clear. Preen
+          # the new filesystem before inserting it and computing metadata.
+          gen=target/linux/sunxi/image/gen_sunxi_sdcard_img.sh
+          grep -Fxq 'ROOTFS="$3"' "$gen"
+          cat > /tmp/opiz3-check-ext4 <<'EOF'
+          case "$ROOTFS" in
+            *.ext4)
+              e2fsck -pf "$ROOTFS" || [ "$?" = 1 ] || exit 1
+              e2fsck -fn "$ROOTFS" || exit 1
+              ;;
+          esac
+          EOF
+          sed -i '/^ROOTFS=/r /tmp/opiz3-check-ext4' "$gen"
           PACKAGES="
             kmod-uwe5622 uwe5622-firmware wireless-regdb iw iwinfo wpad-basic-mbedtls
             kmod-mt7601u kmod-mt76x0u kmod-mt76x2u kmod-mt7921u kmod-mt7925u
@@ -707,7 +720,6 @@ jobs:
           for b in $BOARDS; do
           name=$(echo "$b" | cut -d: -f1)
           echo "######## orangepi-$name"
-          IMG=$(ls "$OUT"/*orangepi-$name-*sdcard.img.gz | head -1)
           MAN=$(ls "$OUT"/*orangepi-$name.manifest | head -1)
 
           echo "== packages =="
@@ -719,6 +731,9 @@ jobs:
           if grep -qE '^(openvpn-[a-z]+|luci-app-openvpn) ' "$MAN"; then
             echo "OpenVPN in image"; exit 1; fi
 
+          for fs in ext4 squashfs; do
+          IMG="$OUT/openwrt-$RELEASE-$TARGET-$SUBTARGET-xunlong_orangepi-$name-$fs-sdcard.img.gz"
+          test -s "$IMG"
           case "$name" in zero3|zero2w)
             gunzip -c "$IMG" | head -c 4194304 | grep -qa "U-Boot $UBOOT_VER" ||
               { echo "U-Boot $UBOOT_VER not in the image"; exit 1; }
@@ -737,13 +752,15 @@ jobs:
           fdtget -t bx /tmp/uImage "/images/$FDT" data | python3 -c \
             'import sys; sys.stdout.buffer.write(bytes(int(b, 16) for b in sys.stdin.read().split()))' \
             > /tmp/fit.dtb
-          fdtget /tmp/fit.dtb / compatible
+          fdtget /tmp/fit.dtb / compatible | grep -Fw "xunlong,orangepi-$name"
+          cmp /tmp/fit.dtb "/tmp/$name.dtb"
           test "$(fdtget /tmp/fit.dtb /soc/mmc@4021000 status)" = okay
           fdtget -l /tmp/fit.dtb / | grep -q wifi-pwrseq
           for u in 5310000 5310400 5311000 5311400; do
             test "$(fdtget /tmp/fit.dtb "/soc/usb@$u" status)" = okay
           done
-          echo "  OK      mmc1 okay, wifi-pwrseq present, USB2/USB3 on"
+          echo "  OK      $fs, mmc1 okay, wifi-pwrseq present, USB2/USB3 on"
+          done
           done
           MAN=$(ls "$OUT"/*orangepi-zero3.manifest | head -1)
 
