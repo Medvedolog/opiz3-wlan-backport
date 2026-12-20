@@ -1,0 +1,60 @@
+From bd736e5c43b6a4c8a4e997438385fad7a368490d
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Subject: [PATCH] wireless: uwe5622: unlink an interface before freeing it
+
+Unisoc's later sprdwl driver (sc2355/merlion) already does this.
+
+sprdwl_cfg80211_del_iface() list_del()ed the vif after
+sprdwl_del_iface() had freed it. A P2P device vif (wpa_supplicant's
+p2p-dev-wlan0) is kfree()d at once, so every removal read freed memory
+(KASAN slab-use-after-free). Unlink it under the list lock first, as
+sprdwl_del_all_ifaces() does. An unknown wdev no longer reaches
+sprdwl_del_iface() with the list head.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+
+Adapted to preserve lock handling (030) and tracing (320).
+
+--- a/unisocwifi/cfg80211.c
++++ b/unisocwifi/cfg80211.c
+@@ -592,30 +592,27 @@
+ 				     struct wireless_dev *wdev)
+ {
+ 	struct sprdwl_priv *priv = wiphy_priv(wiphy);
+-	struct sprdwl_vif *vif = NULL, *tmp_vif = NULL;
++	struct sprdwl_vif *vif;
+ 
+ 	if (sprdwl_intf_is_exit(priv)) {
+ 		wiphy_err(wiphy, "%s driver removing!\n", __func__);
+ 		return 0;
+ 	}
+ 	spin_lock_bh(&priv->list_lock);
+-	list_for_each_entry_safe(vif, tmp_vif, &priv->vif_list, vif_node) {
+-		if (&vif->wdev == wdev)
+-			break;
+-	}
+-	spin_unlock_bh(&priv->list_lock);
+-
+-	if (vif != NULL) {
++	list_for_each_entry(vif, &priv->vif_list, vif_node) {
++		if (&vif->wdev != wdev)
++			continue;
++		list_del(&vif->vif_node);
++		spin_unlock_bh(&priv->list_lock);
+ 		pr_info("sprdwl: lc %s del_iface ctx %d mode %d\n",
+ 			vif->ndev ? vif->ndev->name : "-", vif->ctx_id,
+ 			vif->mode);
+ 		sprdwl_del_iface(priv, vif, true);
+ 		pr_info("sprdwl: lc del_iface done\n");
+ 
+-		spin_lock_bh(&priv->list_lock);
+-		list_del(&vif->vif_node);
+-		spin_unlock_bh(&priv->list_lock);
+-	}
++		return 0;
++	}
++	spin_unlock_bh(&priv->list_lock);
+ 
+ 	return 0;
+ }

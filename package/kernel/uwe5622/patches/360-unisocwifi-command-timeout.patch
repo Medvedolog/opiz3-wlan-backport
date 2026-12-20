@@ -1,0 +1,36 @@
+From 11d0a864d7c92e5694ff304713ae8919365e61a3 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Fri, 20 Nov 2026 08:13:13 +0000
+Subject: [PATCH] wireless: uwe5622: do not read a sent command on timeout
+
+Same change as in the vendor bugfix update
+(reference/uwe5622-allwinner-bugfix-v6.3.patch), which was not applied
+to this tree.
+
+A sent command belongs to the tx path, which frees it after the
+transfer or when it drops it as expired. The timeout message in
+sprdwl_cmd_send_recv() still read mstime from it (KASAN
+slab-use-after-free). Print the copy in g_sprdwl_cmd instead.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+---
+ unisocwifi/cmdevt.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/unisocwifi/cmdevt.c b/unisocwifi/cmdevt.c
+index 4efaa18..9aa1d02 100644
+--- a/unisocwifi/cmdevt.c
++++ b/unisocwifi/cmdevt.c
+@@ -617,7 +617,7 @@ int sprdwl_cmd_send_recv(struct sprdwl_priv *priv,
+ 		}
+ 	} else {
+ 		wl_err("ctx_id:%d cmd: %s[%d] rsp timeout (mstime = %d), num=%d\n",
+-		       ctx_id, cmd2str(cmd_id), cmd_id, le32_to_cpu(hdr->mstime),
++		       ctx_id, cmd2str(cmd_id), cmd_id, cmd->mstime,
+ 		       tx_msg->cmd_send);
+ 		if (cmd_id == WIFI_CMD_CLOSE) {
+ 			sprdwl_atcmd_assert(priv, ctx_id, cmd_id, CMD_RSP_TIMEOUT_ERROR);
+-- 
+2.56.1
+

@@ -20,6 +20,7 @@ on:
   push:
     branches:
       - main
+      - prerelease/25.12.7-r31
     paths:
       - 'package/**'
       - 'scripts/zero3-dtb-add-wifi.py'
@@ -49,7 +50,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RELEASE: 25.12.6
+  RELEASE: 25.12.7
   TARGET: sunxi
   SUBTARGET: cortexa53
   ARCH: aarch64_cortex-a53
@@ -493,7 +494,7 @@ jobs:
             cmp /tmp/fit-fdt.dtb "/tmp/$name.dtb"
           done
 
-      # OpenWrt 25.12.5 and 25.12.6 ship U-Boot 2025.01, whose H616/H618 DRAM size
+      # OpenWrt 25.12.5 through 25.12.7 ship U-Boot 2025.01, whose H616/H618 DRAM size
       # detection only knows power-of-2 sizes: the 1.5 GB Zero 3 (and Zero 2W)
       # does not boot (reported on beta 1). Support for 1.5/3 GB came with
       # U-Boot commit c47b636737 "sunxi: dram: detect non-power-of-2 sized
@@ -542,14 +543,14 @@ jobs:
 
           cp ../apk-repo/repo/*.apk packages/
           cp "../apk-repo/$KEY_NAME.pem" keys/
-          echo "$URL" >> repositories
+          if [ "$GITHUB_REF_NAME" != prerelease/25.12.7-r31 ]; then echo "$URL" >> repositories; fi
           cat repositories
 
           mkdir -p files/etc/apk/keys files/etc/apk/repositories.d files/etc/uci-defaults
           # files kept in the repository (image/files): LuCI background patterns
           cp -a "$GITHUB_WORKSPACE/image/files/." files/
           cp "../apk-repo/$KEY_NAME.pem" files/etc/apk/keys/
-          echo "$URL" > files/etc/apk/repositories.d/customfeeds.list
+          if [ "$GITHUB_REF_NAME" != prerelease/25.12.7-r31 ]; then echo "$URL" > files/etc/apk/repositories.d/customfeeds.list; fi
           cat > files/etc/uci-defaults/zz-opiz3-footstrap-default <<'EOF'
           #!/bin/sh
           uci set luci.themes.Footstrap='/luci-static/footstrap'
@@ -752,7 +753,9 @@ jobs:
           chk() { if eval "$1"; then echo "  OK      $1"; else echo "  FAIL    $1"; FAILED=1; fi; }
           FAILED=0
           chk 'test -f "$ROOT/etc/apk/keys/$KEY_NAME.pem"'
-          chk 'grep -qx "$REPO_URL" "$ROOT/etc/apk/repositories.d/customfeeds.list"'
+          if [ "$GITHUB_REF_NAME" != prerelease/25.12.7-r31 ]; then
+            chk 'grep -qx "$REPO_URL" "$ROOT/etc/apk/repositories.d/customfeeds.list"'
+          fi
           chk 'test -f "$ROOT/etc/uwe5622.options"'
           chk 'test -x "$ROOT/usr/sbin/uwe5622-recover"'
           chk 'test -f "$ROOT/etc/hotplug.d/platform/50-uwe5622-recover"'
@@ -854,7 +857,7 @@ jobs:
         run: |
           # Start from the published site and replace only this release's
           # directory: images of other OpenWrt releases (e.g. 25.12.5 while
-          # this builds 25.12.6) point at theirs, and their kmods cannot be
+          # this builds 25.12.7) point at theirs, and their kmods cannot be
           # upgraded across kernels. The push below stays a single fresh
           # commit, so gh-pages does not grow with every build.
           mkdir -p site
@@ -970,7 +973,7 @@ jobs:
   #   wget <url>/...squashfs-sdcard.img.gz && sysupgrade -n ...   (or apk add)
   publish-test:
     needs: image
-    if: github.ref != 'refs/heads/main'
+    if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/prerelease/25.12.7-r31'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -1061,3 +1064,42 @@ jobs:
             sleep 20
           done
           gh release view "$TAG" -R "$R" --json assets -q '.assets[].name'
+
+  publish-r31:
+    if: github.ref == 'refs/heads/prerelease/25.12.7-r31'
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: opiz*-image-25.12.7
+          path: art
+      - name: Check all six images and publish a fixed prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=opiz3-25.12.7-test-r31
+          mkdir up
+          for pair in 3:zero3 2:zero2 2w:zero2w; do
+            board=${pair#*:}
+            dir="art/opiz${pair%:*}-image-$RELEASE"
+            prefix="openwrt-$RELEASE-$TARGET-$SUBTARGET-xunlong_orangepi-$board"
+            grep -q '^kmod-uwe5622 - 6\.12\.122\.2026\.09\.13-r31$' "$dir/$prefix.manifest"
+            cp "$dir/$prefix.manifest" up/
+            for fs in squashfs ext4; do
+              file="$prefix-$fs-sdcard.img.gz"
+              gzip -t "$dir/$file"
+              (cd "$dir" && grep -F "$file" sha256sums | sha256sum -c -)
+              cp "$dir/$file" up/
+            done
+          done
+          (cd up && sha256sum *.img.gz *.manifest >sha256sums)
+          gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "OpenWrt $RELEASE · Orange Pi Zero 3 / 2W / 2 · UWE5622 r31 TEST" \
+            --notes-file "docs/releases/$tag.md" up/*
