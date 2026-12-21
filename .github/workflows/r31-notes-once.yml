@@ -1,0 +1,28 @@
+name: Refresh r31 prerelease description
+on:
+  push:
+    branches: ['prerelease/25.12.7-r31']
+    paths: ['docs/releases/opiz3-25.12.7-test-r31.md']
+permissions:
+  contents: write
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Update only the description and verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases/490492014"
+          gh api "$api" > /tmp/old.json
+          jq -e '.tag_name=="opiz3-25.12.7-test-r31" and .prerelease and (.draft|not) and .updated_at=="2026-12-20T23:09:23Z"' /tmp/old.json
+          jq -n --rawfile body docs/releases/opiz3-25.12.7-test-r31.md '{body:$body}' >/tmp/change.json
+          gh api -X PATCH "$api" --input /tmp/change.json > /tmp/new.json
+          jq -e --slurpfile old /tmp/old.json --slurpfile change /tmp/change.json '
+            .body == $change[0].body and .prerelease and (.draft|not) and
+            .tag_name == $old[0].tag_name and .name == $old[0].name and
+            ([.assets[].id]|sort) == ([$old[0].assets[].id]|sort)' /tmp/new.json
