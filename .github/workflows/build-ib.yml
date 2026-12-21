@@ -423,7 +423,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential gawk gettext libncurses-dev \
-            python3 rsync unzip zstd file device-tree-compiler mtools fdisk u-boot-tools
+            python3 rsync unzip zstd file device-tree-compiler mtools fdisk u-boot-tools squashfs-tools e2fsprogs
 
       - name: Cache the ImageBuilder tarball
         uses: actions/cache@v4
@@ -541,16 +541,30 @@ jobs:
           URL="https://$OWNER.github.io/$REPO/$RELEASE/$TARGET-$SUBTARGET/packages.adb"
           echo "REPO_URL=$URL" >> "$GITHUB_ENV"
 
+          if [ "$GITHUB_REF_NAME" = prerelease/25.12.7-r31 ]; then
+            curl -fsSL --retry 4 "$URL" -o /tmp/feed.adb
+            echo "63461a021f98c3e362c85a6e79a1de9bc9a8a92c9ec3cf4697ca6e9d3b63c0d1  ../apk-repo/$KEY_NAME.pem" | sha256sum -c -
+            staging_dir/host/bin/apk --keys-dir "$PWD/../apk-repo" verify /tmp/feed.adb
+            echo "cef2639e2f5ffaaa47d7514afd7b41b14c1f88e413828db35db2f5f26c433b9d  /tmp/feed.adb" | sha256sum -c -
+            if ! cmp -s /tmp/feed.adb ../apk-repo/repo/packages.adb; then
+              mkdir -p ../published
+              staging_dir/host/bin/apk --keys-dir "$PWD/../apk-repo" --repositories-file /dev/null --arch "$ARCH" -X "$URL" fetch -o ../published \
+                $(staging_dir/host/bin/apk adbdump --format json /tmp/feed.adb | jq -r '.packages[].name')
+              test "$(find ../published -name '*.apk' | wc -l)" = 11
+              mv ../apk-repo/repo ../apk-repo/from-sdk
+              mv ../published ../apk-repo/repo
+            fi
+          fi
           cp ../apk-repo/repo/*.apk packages/
           cp "../apk-repo/$KEY_NAME.pem" keys/
-          if [ "$GITHUB_REF_NAME" != prerelease/25.12.7-r31 ]; then echo "$URL" >> repositories; fi
+          echo "$URL" >> repositories
           cat repositories
 
           mkdir -p files/etc/apk/keys files/etc/apk/repositories.d files/etc/uci-defaults
           # files kept in the repository (image/files): LuCI background patterns
           cp -a "$GITHUB_WORKSPACE/image/files/." files/
           cp "../apk-repo/$KEY_NAME.pem" files/etc/apk/keys/
-          if [ "$GITHUB_REF_NAME" != prerelease/25.12.7-r31 ]; then echo "$URL" > files/etc/apk/repositories.d/customfeeds.list; fi
+          echo "$URL" > files/etc/apk/repositories.d/customfeeds.list
           cat > files/etc/uci-defaults/zz-opiz3-footstrap-default <<'EOF'
           #!/bin/sh
           uci set luci.themes.Footstrap='/luci-static/footstrap'
@@ -742,6 +756,18 @@ jobs:
 
           echo "== DTB inside the image's FIT kernel =="
           gunzip -c "$IMG" > /tmp/img
+          offset=$(sfdisk -J /tmp/img | jq -r '.partitiontable.partitions[1].start * 512')
+          if [ "$fs" = ext4 ]; then
+            dd if=/tmp/img of=/tmp/rootfs.ext4 bs=1M iflag=skip_bytes skip="$offset" count=512 status=none
+            debugfs -R 'cat /etc/apk/repositories.d/customfeeds.list' /tmp/rootfs.ext4 > /tmp/feeds.txt
+            debugfs -R "cat /etc/apk/keys/$KEY_NAME.pem" /tmp/rootfs.ext4 > /tmp/key.pem
+            rm /tmp/rootfs.ext4
+          else
+            unsquashfs -offset "$offset" -cat /tmp/img etc/apk/repositories.d/customfeeds.list > /tmp/feeds.txt
+            unsquashfs -offset "$offset" -cat /tmp/img "etc/apk/keys/$KEY_NAME.pem" > /tmp/key.pem
+          fi
+          grep -Fxq "$REPO_URL" /tmp/feeds.txt
+          cmp /tmp/key.pem "../apk-repo/$KEY_NAME.pem"
           START=$(sfdisk -J /tmp/img | python3 -c \
             'import json,sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][0]["start"])')
           rm -f /tmp/uImage
@@ -770,9 +796,7 @@ jobs:
           chk() { if eval "$1"; then echo "  OK      $1"; else echo "  FAIL    $1"; FAILED=1; fi; }
           FAILED=0
           chk 'test -f "$ROOT/etc/apk/keys/$KEY_NAME.pem"'
-          if [ "$GITHUB_REF_NAME" != prerelease/25.12.7-r31 ]; then
-            chk 'grep -qx "$REPO_URL" "$ROOT/etc/apk/repositories.d/customfeeds.list"'
-          fi
+          chk 'grep -Fxq "$REPO_URL" "$ROOT/etc/apk/repositories.d/customfeeds.list"'
           chk 'test -f "$ROOT/etc/uwe5622.options"'
           chk 'test -x "$ROOT/usr/sbin/uwe5622-recover"'
           chk 'test -f "$ROOT/etc/hotplug.d/platform/50-uwe5622-recover"'
@@ -832,7 +856,12 @@ jobs:
           # ready-to-use ImageBuilder: Wi-Fi DTB, our packages, key and repo
           rm -rf ib/bin ib/tmp ib/dl
           find ib/build_dir -maxdepth 2 -type d -name 'root-*' -exec rm -rf {} +
-          rm -rf ib/files
+          # Retain FILES=files for custom images. Regenerate local keys on first use.
+          rm -f ib/keys/local-private-key.pem ib/keys/local-public-key.pem ib/packages/packages.adb
+          test -z "$(find ib -type f -name '*private*key*.pem' -print -quit)"
+          grep -Fxq "$REPO_URL" ib/repositories
+          grep -Fxq "$REPO_URL" ib/files/etc/apk/repositories.d/customfeeds.list
+          cmp "ib/keys/$KEY_NAME.pem" "ib/files/etc/apk/keys/$KEY_NAME.pem"
           tar -C . -c ib --transform "s|^ib|$IB_NAME-opiz3|" | zstd -T0 -12 \
             > "$IB_NAME-opiz3.tar.zst"
           ls -lh "$IB_NAME-opiz3.tar.zst"
@@ -1094,9 +1123,9 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: opiz*-image-25.12.7
+          pattern: opiz*-image*-25.12.7
           path: art
-      - name: Check all six images and publish a fixed prerelease
+      - name: Check the six images and ImageBuilder and update the r31 prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1116,7 +1145,8 @@ jobs:
               cp "$dir/$file" up/
             done
           done
-          (cd up && sha256sum *.img.gz *.manifest >sha256sums)
-          gh release create "$tag" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "OpenWrt $RELEASE · Orange Pi Zero 3 / 2W / 2 · UWE5622 r31 TEST" \
-            --notes-file "docs/releases/$tag.md" up/*
+          cp "art/opiz3-imagebuilder-$RELEASE/openwrt-imagebuilder-$RELEASE-$TARGET-$SUBTARGET.Linux-x86_64-opiz3.tar.zst" up/
+          zstd -t up/*.tar.zst
+          cp "art/opiz3-image-$RELEASE/"*zero3.bom.cdx.json up/
+          (cd up && sha256sum *.img.gz *.manifest *.tar.zst *.bom.cdx.json >sha256sums)
+          python3 scripts/publish-r31.py
