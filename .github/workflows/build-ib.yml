@@ -19,8 +19,7 @@ name: Build image (official ImageBuilder + own apk repo)
 on:
   push:
     branches:
-      - main
-      - prerelease/25.12.7-r31
+      - prerelease/25.12.7-r32
     paths:
       - 'package/**'
       - 'scripts/zero3-dtb-add-wifi.py'
@@ -538,23 +537,11 @@ jobs:
         run: |
           OWNER=${GITHUB_REPOSITORY%%/*}
           REPO=${GITHUB_REPOSITORY#*/}
-          URL="https://$OWNER.github.io/$REPO/$RELEASE/$TARGET-$SUBTARGET/packages.adb"
+          URL="https://$OWNER.github.io/$REPO/$RELEASE-r32/$TARGET-$SUBTARGET/packages.adb"
           echo "REPO_URL=$URL" >> "$GITHUB_ENV"
 
-          if [ "$GITHUB_REF_NAME" = prerelease/25.12.7-r31 ]; then
-            curl -fsSL --retry 4 "$URL" -o /tmp/feed.adb
-            echo "63461a021f98c3e362c85a6e79a1de9bc9a8a92c9ec3cf4697ca6e9d3b63c0d1  ../apk-repo/$KEY_NAME.pem" | sha256sum -c -
-            staging_dir/host/bin/apk --keys-dir "$PWD/../apk-repo" verify /tmp/feed.adb
-            echo "cef2639e2f5ffaaa47d7514afd7b41b14c1f88e413828db35db2f5f26c433b9d  /tmp/feed.adb" | sha256sum -c -
-            if ! cmp -s /tmp/feed.adb ../apk-repo/repo/packages.adb; then
-              mkdir -p ../published
-              staging_dir/host/bin/apk --keys-dir "$PWD/../apk-repo" --repositories-file /dev/null --arch "$ARCH" -X "$URL" fetch -o ../published \
-                $(staging_dir/host/bin/apk adbdump --format json /tmp/feed.adb | jq -r '.packages[].name')
-              test "$(find ../published -name '*.apk' | wc -l)" = 11
-              mv ../apk-repo/repo ../apk-repo/from-sdk
-              mv ../published ../apk-repo/repo
-            fi
-          fi
+          echo "63461a021f98c3e362c85a6e79a1de9bc9a8a92c9ec3cf4697ca6e9d3b63c0d1  ../apk-repo/$KEY_NAME.pem" | sha256sum -c -
+          staging_dir/host/bin/apk --keys-dir "$PWD/../apk-repo" verify ../apk-repo/repo/packages.adb
           cp ../apk-repo/repo/*.apk packages/
           cp "../apk-repo/$KEY_NAME.pem" keys/
           echo "$URL" >> repositories
@@ -718,13 +705,18 @@ jobs:
             luci-proto-qmi luci-proto-mbim luci-proto-ncm luci-proto-modemmanager
             usbutils pciutils picocom coreutils coreutils-timeout coreutils-stty
             ethtool ip-full ip-bridge tcpdump lsof strace ppp chat iperf3 htop"
-          for b in $BOARDS; do
-            profile=$(echo "$b" | cut -d: -f2)
-            echo "::group::$profile"
-            make image PROFILE="$profile" PACKAGES="$(echo $PACKAGES)" \
-              FILES=files ROOTFS_PARTSIZE=512
-            echo "::endgroup::"
-          done
+          mkdir offline
+          cp ../scripts/offline-r32/{check.py,reference.manifest} offline/
+          cp ../scripts/offline-r32/{README.ru.md,build-offline.sh} .
+          chmod +x build-offline.sh
+          echo "$PACKAGES" | xargs -n1 > offline/packages.txt
+          python3 ../scripts/offline-r32/prepare.py
+          sha256sum packages/*.apk keys/*.pem offline/indexes/*.adb offline/{reference.manifest,packages.txt,check.py} Makefile repositories build-offline.sh $(find files -type f) >offline/SHA256SUMS
+          ./build-offline.sh verify
+          archive=OPiZ-ImageBuilder-25.12.7-r32-offline
+          test -z "$(find . -type f -name '*private*key*.pem' -print -quit)"
+          tar -C .. --transform="flags=r;s,^ib,$archive," -cf - ib | zstd -T0 -8 > "../$archive.tar.zst"
+          sudo unshare -n bash -ec 'ip link set lo up; exec runuser -u "$1" -- ./build-offline.sh all' sh "$(id -un)"
 
       - name: Validate image
         working-directory: ib
@@ -851,268 +843,15 @@ jobs:
             ib/bin/targets/${{ env.TARGET }}/${{ env.SUBTARGET }}/*orangepi-zero2w.*
             ib/bin/targets/${{ env.TARGET }}/${{ env.SUBTARGET }}/sha256sums
 
-      - name: Package ImageBuilder
-        run: |
-          # ready-to-use ImageBuilder: Wi-Fi DTB, our packages, key and repo
-          rm -rf ib/bin ib/tmp ib/dl
-          find ib/build_dir -maxdepth 2 -type d -name 'root-*' -exec rm -rf {} +
-          # Retain FILES=files for custom images. Regenerate local keys on first use.
-          rm -f ib/keys/local-private-key.pem ib/keys/local-public-key.pem ib/packages/packages.adb
-          test -z "$(find ib -type f -name '*private*key*.pem' -print -quit)"
-          grep -Fxq "$REPO_URL" ib/repositories
-          grep -Fxq "$REPO_URL" ib/files/etc/apk/repositories.d/customfeeds.list
-          cmp "ib/keys/$KEY_NAME.pem" "ib/files/etc/apk/keys/$KEY_NAME.pem"
-          tar -C . -c ib --transform "s|^ib|$IB_NAME-opiz3|" | zstd -T0 -12 \
-            > "$IB_NAME-opiz3.tar.zst"
-          ls -lh "$IB_NAME-opiz3.tar.zst"
-
       - uses: actions/upload-artifact@v4
         with:
           name: opiz3-imagebuilder-${{ env.RELEASE }}
-          path: ${{ env.IB_NAME }}-opiz3.tar.zst
+          path: OPiZ-ImageBuilder-25.12.7-r32-offline.tar.zst
           compression-level: 0
           if-no-files-found: error
 
-  # only main publishes (apk repository, rolling release); a run started by
-  # hand from another branch is a test build: images stay in the artifacts
-  publish:
-    needs: image
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - name: Signing key present?
-        id: key
-        env:
-          APK_SIGN_KEY: ${{ secrets.APK_SIGN_KEY }}
-        run: |
-          if [ -n "$APK_SIGN_KEY" ]; then
-            echo "ok=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::APK_SIGN_KEY not set; packages were signed with a throw-away key, not publishing"
-          fi
-
-      - uses: actions/download-artifact@v4
-        if: steps.key.outputs.ok
-        with:
-          path: art
-
-      - name: Site
-        if: steps.key.outputs.ok
-        run: |
-          # Start from the published site and replace only this release's
-          # directory: images of other OpenWrt releases (e.g. 25.12.5 while
-          # this builds 25.12.7) point at theirs, and their kmods cannot be
-          # upgraded across kernels. The push below stays a single fresh
-          # commit, so gh-pages does not grow with every build.
-          mkdir -p site
-          if git clone -q --depth 1 -b gh-pages \
-              "https://github.com/$GITHUB_REPOSITORY.git" old-site; then
-            rm -rf old-site/.git
-            cp -a old-site/. site/
-          fi
-          D=site/$RELEASE/$TARGET-$SUBTARGET
-          rm -rf "$D"
-          mkdir -p "$D" site/keys
-          cp art/apk-repo/repo/* "$D/"
-          cp "art/apk-repo/$KEY_NAME.pem" site/keys/
-          touch site/.nojekyll
-          OWNER=${GITHUB_REPOSITORY%%/*}; REPO=${GITHUB_REPOSITORY#*/}
-          BASE="https://$OWNER.github.io/$REPO"
-          {
-            echo '<!doctype html><meta charset="utf-8"><title>opiz3-wlan apk repo</title>'
-            echo '<h1>Orange Pi Zero 3 / Zero 2 / Zero 2W: apk repository</h1>'
-            echo '<p>Images from this project already trust it. On another OpenWrt sunxi/cortexa53 system of the same release:</p>'
-            for R in $(ls -d site/[0-9]*/ 2>/dev/null | xargs -n1 basename | sort -V -r); do
-              P=$(ls "site/$R/$TARGET-$SUBTARGET" 2>/dev/null | grep '\.apk$' | sed 's/\.apk$//' | tr '\n' ' ')
-              echo "<h2>OpenWrt $R</h2>"
-              echo "<pre>wget -O /etc/apk/keys/$KEY_NAME.pem $BASE/keys/$KEY_NAME.pem"
-              echo "echo $BASE/$R/$TARGET-$SUBTARGET/packages.adb &gt;&gt; /etc/apk/repositories.d/customfeeds.list"
-              echo "apk update</pre>"
-              echo "<p>Packages: $P</p>"
-            done
-          } > site/index.html
-          find site -type f | sort
-          # the release built here must be there, and nothing else lost
-          test -s "$D/packages.adb"
-          if [ -d old-site ]; then
-            for d in $(cd old-site && ls -d [0-9]*/ 2>/dev/null); do
-              test -d "site/$d" || { echo "lost $d"; exit 1; }
-            done
-          fi
-
-      - name: Push gh-pages
-        if: steps.key.outputs.ok
-        run: |
-          cd site
-          git init -q -b gh-pages
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -q -m "apk repo for $RELEASE from ${GITHUB_SHA::7}"
-          git push -q -f "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY.git" gh-pages
-
-      - name: Rolling release
-        if: steps.key.outputs.ok
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          TAG=opiz3-$RELEASE-latest
-          OWNER=${GITHUB_REPOSITORY%%/*}; REPO=${GITHUB_REPOSITORY#*/}
-          cat > notes.md <<EOF
-          Official OpenWrt $RELEASE kernel: every kmod from downloads.openwrt.org installs with apk.
-          Extra packages (UWE5622 driver, board status/CPU frequency panel, AmneziaWG, Footstrap, iwinfo) come from https://$OWNER.github.io/$REPO/ ,
-          which the image already trusts.
-
-          Images:
-          - Orange Pi Zero 3 (xunlong_orangepi-zero3): tested on hardware.
-          - Orange Pi Zero 2 (xunlong_orangepi-zero2): UNTESTED, testers wanted. Same Wi-Fi module and
-            wiring as the Zero 3 (shared device tree include, PG18 reset); please report whether
-            phy0 appears and an AP starts (scripts/collect-debug.sh).
-          - Orange Pi Zero 2W (xunlong_orangepi-zero2w): tested by a user (boots, AP up, clients
-            join). No Ethernet on this board: connect to the OPiZ2W access point after the first boot.
-
-          The ImageBuilder archive already carries the Wi-Fi DTBs of these boards, these packages,
-          the signing key and the repository:
-
-              make image PROFILE=xunlong_orangepi-zero3 PACKAGES="kmod-uwe5622 uwe5622-firmware wpad-basic-mbedtls luci ..."
-
-          Built from ${GITHUB_SHA}.
-          EOF
-          FILES=$(ls art/opiz3-image-$RELEASE/* art/opiz2-image-$RELEASE/*.gz \
-            art/opiz2-image-$RELEASE/*.manifest art/opiz2w-image-$RELEASE/*.gz \
-            art/opiz2w-image-$RELEASE/*.manifest art/opiz3-imagebuilder-$RELEASE/*)
-          TITLE="Orange Pi Zero 3 / Zero 2 / Zero 2W OpenWrt $RELEASE (UWE5622) ${GITHUB_SHA::7}"
-          R="$GITHUB_REPOSITORY"
-          dup=$(for f in $FILES; do basename "$f"; done | sort | uniq -d)
-          [ -z "$dup" ] || { echo "duplicate asset names: $dup"; exit 1; }
-
-          # Update the release in place instead of delete + create: a
-          # create right after deleting the same tag can fail, and then
-          # there is no release at all until the next run.
-          if gh release view "$TAG" -R "$R" >/dev/null 2>&1; then
-            gh api -X PATCH "repos/$R/git/refs/tags/$TAG" \
-              -f sha="$GITHUB_SHA" -F force=true >/dev/null
-            gh release edit "$TAG" -R "$R" --prerelease --target "$GITHUB_SHA" \
-              --title "$TITLE" --notes-file notes.md
-            gh release upload "$TAG" -R "$R" --clobber $FILES
-            # drop assets of earlier builds that this one does not have
-            new=$(for f in $FILES; do basename "$f"; done)
-            gh release view "$TAG" -R "$R" --json assets -q '.assets[].name' |
-              while read -r a; do
-                echo "$new" | grep -qxF "$a" || gh release delete-asset "$TAG" "$a" -R "$R" -y
-              done
-          else
-            for i in 1 2 3; do
-              gh release create "$TAG" -R "$R" --prerelease --target "$GITHUB_SHA" \
-                --title "$TITLE" --notes-file notes.md $FILES && break
-              [ "$i" = 3 ] && exit 1
-              echo "release create failed, retrying in 20 s"; sleep 20
-            done
-          fi
-          gh release view "$TAG" -R "$R" --json assets -q '.assets[].name'
-
-  # A run started by hand from another branch publishes nothing of the above;
-  # its images and packages go to the pre-release opiz3-<release>-test
-  # (replaced on every such run), so a test board updates over the network:
-  #   wget <url>/...squashfs-sdcard.img.gz && sysupgrade -n ...   (or apk add)
-  publish-test:
-    needs: image
-    if: github.ref != 'refs/heads/main' && github.ref != 'refs/heads/prerelease/25.12.7-r31'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-      discussions: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          sparse-checkout: docs/releases
-
-      - uses: actions/download-artifact@v4
-        with:
-          path: art
-
-      # one standing discussion thread for test reports: the release is
-      # replaced on every build, so nothing said under it would survive.
-      # Found by title, created on the first run; skipped if anything fails.
-      - name: Test reports thread
-        run: |
-          THREAD="Test builds: reports / Тестовые сборки: отчёты"
-          R="$GITHUB_REPOSITORY"
-          url=
-          if q=$(gh api graphql -f query='query($o:String!,$r:String!){repository(owner:$o,name:$r){id
-              discussionCategories(first:25){nodes{id name}}
-              discussions(first:100,orderBy:{field:CREATED_AT,direction:DESC}){nodes{title url}}}}' \
-              -f o="${R%/*}" -f r="${R#*/}"); then
-            url=$(echo "$q" | jq -r --arg t "$THREAD" \
-              '.data.repository.discussions.nodes[] | select(.title == $t) | .url' | head -1)
-            if [ -z "$url" ]; then
-              repo=$(echo "$q" | jq -r .data.repository.id)
-              cat=$(echo "$q" | jq -r '.data.repository.discussionCategories.nodes
-                | (map(select(.name == "General")) + .)[0].id')
-              body="Reports on the test builds (pre-release opiz3-$RELEASE-test). Please give: board and RAM, the build commit (in the pre-release title), what you tested, what failed, and the output (\`logread\`, \`dmesg\`, UART lines for a hang).
-
-          Отчёты по тестовым сборкам (пререлиз opiz3-$RELEASE-test). Укажите: плату и объём памяти, коммит сборки (в заголовке пререлиза), что проверяли, что не работает, и вывод (\`logread\`, \`dmesg\`, строки UART при зависании)."
-              url=$(gh api graphql -f query='mutation($repo:ID!,$cat:ID!,$t:String!,$b:String!){createDiscussion(input:{repositoryId:$repo,categoryId:$cat,title:$t,body:$b}){discussion{url}}}' \
-                -f repo="$repo" -f cat="$cat" -f t="$THREAD" -f b="$body" \
-                -q .data.createDiscussion.discussion.url) || url=
-            fi
-          fi
-          echo "thread: ${url:-none}"
-          echo "REPORTS_URL=$url" >> "$GITHUB_ENV"
-
-      - name: Test release
-        run: |
-          TAG="opiz3-$RELEASE-test"
-          R="$GITHUB_REPOSITORY"
-          mkdir up
-          for d in art/opiz3-image-$RELEASE art/opiz2-image-$RELEASE art/opiz2w-image-$RELEASE; do
-            [ -d "$d" ] || continue
-            cp "$d"/*.img.gz "$d"/*.manifest up/ 2>/dev/null || true
-          done
-          cp art/opiz3-image-$RELEASE/sha256sums up/
-          cp art/apk-repo/repo/*.apk up/
-          ls -la up
-          BASE="https://github.com/$R/releases/download/$TAG"
-          cat > notes.md <<EOF
-          Test build from ${GITHUB_REF_NAME} at ${GITHUB_SHA::7}: NOT a release, replaced by the next test build.
-          The packages are not in the apk repository; images point to it as usual.
-
-          Update a board over the network (keeps nothing: first boot again). -p writes the
-          whole image, bootloader included: without it OpenWrt 25.12's sunxi sysupgrade
-          writes the partitions only (its U-Boot "dd of=\$diskdev" lacks /dev/):
-
-              wget -O /tmp/fw.img.gz $BASE/openwrt-$RELEASE-$TARGET-$SUBTARGET-xunlong_orangepi-zero3-ext4-sdcard.img.gz
-              sysupgrade -n -p /tmp/fw.img.gz
-
-          (-O is needed: OpenWrt's wget follows GitHub's redirect and would name the file
-          after the redirect URL.)
-
-          Or only the driver (same signing key):
-
-              wget -O /tmp/kmod.apk $BASE/<kmod-uwe5622-...apk> && apk add /tmp/kmod.apk && reboot
-
-          EOF
-          if [ -n "$REPORTS_URL" ]; then
-            printf 'Reports / отчёты: %s\n\n' "$REPORTS_URL" >> notes.md
-          fi
-          cat docs/releases/test-build.md >> notes.md
-          # the tag moves to this commit; the release is replaced as a whole
-          gh release delete "$TAG" -R "$R" -y --cleanup-tag 2>/dev/null || true
-          for i in 1 2 3; do
-            gh release create "$TAG" -R "$R" --prerelease --target "$GITHUB_SHA" \
-              --title "Test build ${GITHUB_SHA::7} (${GITHUB_REF_NAME})" \
-              --notes-file notes.md up/* && break
-            [ "$i" = 3 ] && exit 1
-            sleep 20
-          done
-          gh release view "$TAG" -R "$R" --json assets -q '.assets[].name'
-
-  publish-r31:
-    if: github.ref == 'refs/heads/prerelease/25.12.7-r31'
+  publish-r32:
+    if: github.ref == 'refs/heads/prerelease/25.12.7-r32'
     needs: image
     runs-on: ubuntu-24.04
     permissions:
@@ -1123,20 +862,19 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          pattern: opiz*-image*-25.12.7
           path: art
-      - name: Check the six images and ImageBuilder and update the r31 prerelease
+      - name: Check the six images and ImageBuilder and publish the r32 prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag=opiz3-25.12.7-test-r31
+          tag=opiz3-25.12.7-test-r32
           mkdir up
           for pair in 3:zero3 2:zero2 2w:zero2w; do
             board=${pair#*:}
             dir="art/opiz${pair%:*}-image-$RELEASE"
             prefix="openwrt-$RELEASE-$TARGET-$SUBTARGET-xunlong_orangepi-$board"
-            grep -q '^kmod-uwe5622 - 6\.12\.122\.2026\.09\.13-r31$' "$dir/$prefix.manifest"
+            grep -q '^kmod-uwe5622 - 6\.12\.122\.2026\.09\.13-r32$' "$dir/$prefix.manifest"
             cp "$dir/$prefix.manifest" up/
             for fs in squashfs ext4; do
               file="$prefix-$fs-sdcard.img.gz"
@@ -1145,8 +883,29 @@ jobs:
               cp "$dir/$file" up/
             done
           done
-          cp "art/opiz3-imagebuilder-$RELEASE/openwrt-imagebuilder-$RELEASE-$TARGET-$SUBTARGET.Linux-x86_64-opiz3.tar.zst" up/
+          cp art/opiz3-imagebuilder-$RELEASE/*.tar.zst up/
           zstd -t up/*.tar.zst
           cp "art/opiz3-image-$RELEASE/"*zero3.bom.cdx.json up/
-          (cd up && sha256sum *.img.gz *.manifest *.tar.zst *.bom.cdx.json >sha256sums)
-          python3 scripts/publish-r31.py
+          cp -a art/apk-repo signed-feed
+          tar czf up/opiz3-25.12.7-r32-signed-feed.tar.gz signed-feed
+          (cd up && sha256sum * >sha256sums)
+          gh repo clone "$GITHUB_REPOSITORY" site -- -b gh-pages --depth=1
+          D=$RELEASE-r32/$TARGET-$SUBTARGET
+          cmp "site/keys/$KEY_NAME.pem" "signed-feed/$KEY_NAME.pem"
+          mkdir -p "site/$D"
+          cp signed-feed/repo/* "site/$D/"
+          diff -qr signed-feed/repo "site/$D"
+          git -C site add "$D"
+          if ! git -C site diff --cached --quiet; then
+            git -C site -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Signed r32 feed from $GITHUB_SHA"
+            gh auth setup-git
+            git -C site push origin HEAD:gh-pages
+          fi
+          gh release create "$tag" up/* --target "$GITHUB_SHA" --prerelease --draft --title "OpenWrt 25.12.7 · Orange Pi Zero 3 / 2W / 2 · UWE5622 r32" --notes-file "docs/releases/$tag.md"
+          gh api "repos/$GITHUB_REPOSITORY/releases" --jq '{assets: [.[] | select(.tag_name=="opiz3-25.12.7-test-r32") | .assets[]]}' >assets.json
+          python3 - <<'PYVERIFY'
+          import hashlib,json,pathlib
+          expected={f.name:'sha256:'+hashlib.file_digest(f.open('rb'),'sha256').hexdigest() for f in pathlib.Path('up').iterdir()}
+          assert expected=={a['name']:a['digest'] for a in json.load(open('assets.json'))['assets']}
+          PYVERIFY
+          gh release edit "$tag" --draft=false --prerelease
