@@ -1,0 +1,78 @@
+From 4a53de346e51718e198acd25035cf400e799d27c Mon Sep 17 00:00:00 2001
+From: Ivan Grynov <rmrf@x123.net>
+Date: Mon, 7 Dec 2026 14:10:28 -0800
+Subject: [PATCH 1/2] wireless: uwe5622: allocate command buffers for the full
+ transfer length
+
+The SDIO transport sends the 4-byte header and the command. It increases
+the transfer length to a multiple of 4 bytes (sdiohal_config_packer_chain).
+__sprdwl_cmd_getbuf() allocates the buffer for the header and the command
+only. Because of this, the bus can read up to 3 bytes after the end of the
+buffer.
+
+KASAN shows this error if the buffer goes through swiotlb. This occurs on a
+4 GB Orange Pi Zero 2W, because the 32-bit MMC DMA cannot get access to the
+RAM above 4 GiB:
+
+  BUG: KASAN: slab-out-of-bounds in swiotlb_bounce+0x194/0x430
+  Read of size 352 at addr ffff0000cc864c00 by task sdiohal_tx_thre/488
+   ...
+   sdiohal_config_packer_chain.constprop.0+0x530/0xbc0 [uwe5622_bsp_sdio]
+   sdiohal_adma_pt_write+0x110/0x300 [uwe5622_bsp_sdio]
+  Allocated by task 459:
+   __sprdwl_cmd_getbuf+0x268/0x7c0 [sprdwl_ng]
+   sprdwl_down_ini_cmd+0xac/0x318 [sprdwl_ng]
+  The buggy address is located 0 bytes inside of
+   allocated 350-byte region
+
+Allocate the buffer for the full transfer length.
+
+From 1cae62824eb82464bccdbebccfa19f03012e74d6 Mon Sep 17 00:00:00 2001
+From: Ivan Grynov <rmrf@x123.net>
+Date: Mon, 7 Dec 2026 14:10:28 -0800
+Subject: [PATCH 2/2] wireless: uwe5622: do not read the loopcheck state if the
+ probe failed
+
+marlin_probe() allocates the loopcheck state (mdbg_proc) in proc_fs_init().
+If marlin_probe() fails or does not run, mdbg_proc stays NULL. For example,
+this occurs if the device tree has no WCN node. The sprdwl_ng probe then
+calls start_marlin(), and get_loopcheck_status() reads
+mdbg_proc->fail_count. This causes a NULL pointer dereference in the
+kernel.
+
+Return -ENODEV if mdbg_proc is NULL. start_marlin() then returns an error,
+and the sprdwl_ng probe stops with -ENODEV.
+
+This change comes from the uwe5622-null-safe-loopcheck patch in
+https://github.com/invaliddayta/nixos-orangepi-zero2w.
+
+diff --git a/unisocwcn/platform/wcn_procfs.c b/unisocwcn/platform/wcn_procfs.c
+index 550fc0e..4998d3e 100644
+--- a/unisocwcn/platform/wcn_procfs.c
++++ b/unisocwcn/platform/wcn_procfs.c
+@@ -1246,6 +1246,9 @@ void proc_fs_exit(void)
+ 
+ int get_loopcheck_status(void)
+ {
++	/* mdbg_proc is NULL if marlin_probe() failed or did not run. */
++	if (!mdbg_proc)
++		return -ENODEV;
+ 	return mdbg_proc->fail_count;
+ }
+ 
+diff --git a/unisocwifi/cmdevt.c b/unisocwifi/cmdevt.c
+index 77abaae..ed26cd1 100644
+--- a/unisocwifi/cmdevt.c
++++ b/unisocwifi/cmdevt.c
+@@ -433,7 +433,10 @@ struct sprdwl_msg_buf *__sprdwl_cmd_getbuf(struct sprdwl_priv *priv,
+ 		return NULL;
+ 	}
+ 
+-	data = kzalloc((plen + priv->hw_offset), flags);
++	/* The SDIO transport increases the transfer length to a multiple
++	 * of 4 bytes. Allocate the buffer for this full length.
++	 */
++	data = kzalloc(ALIGN(plen + priv->hw_offset, 4), flags);
+ 	if (data) {
+ 		hdr = (struct sprdwl_cmd_hdr *)(data + priv->hw_offset);
+ 		hdr->common.type = SPRDWL_TYPE_CMD;

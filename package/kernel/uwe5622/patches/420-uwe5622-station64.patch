@@ -1,0 +1,90 @@
+From 2c33687de33bb8c1f03d7b448dbdf3df4a516c3a Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=C5=81ukasz=20Sobala?= <lsobala1@gmail.com>
+Date: Sun, 22 Nov 2026 15:16:40 +0100
+Subject: [PATCH] wireless: uwe5622: report 64-bit station byte counters
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+get_station fills tx_bytes/rx_bytes from the 64-bit netdev counters but
+flags them as NL80211_STA_INFO_TX_BYTES/RX_BYTES, so nl80211 only sends
+the 32-bit attributes and "iw station dump" wraps every 4 GiB (2.08 GB
+shown after 14.97 GB received).
+
+Set the *_BYTES64 flags instead; nl80211 still emits the 32-bit
+attributes for old userspace.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Łukasz Sobala <lsobala1@gmail.com>
+
+From 7c40baef87d7cd5461eef6fa6c0c16d2b6d51581 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=C5=81ukasz=20Sobala?= <lsobala1@gmail.com>
+Date: Sun, 22 Nov 2026 15:16:40 +0100
+Subject: [PATCH] wireless: uwe5622: do not log every CP sleep and wakeup at
+ info level
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With CONFIG_CPLOG_DEBUG (set by most unisocwcn/Makefile variants),
+sdiohal_cp_allow_sleep() and sdiohal_cp_sleep_wakeup() print
+"sdiohal:... entry" with pr_info on every call, roughly every 6 s on an
+idle Orange Pi 3B. That is ~550 lines an hour, which pushes everything
+else out of the dmesg ring buffer.
+
+Use sdiohal_debug() so the messages appear only when the debug level is
+enabled through the sdiohal debugfs log_level knob.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: Łukasz Sobala <lsobala1@gmail.com>
+
+diff --git a/unisocwcn/sdio/sdio_v3.c b/unisocwcn/sdio/sdio_v3.c
+index cde11ad..1304439 100644
+--- a/unisocwcn/sdio/sdio_v3.c
++++ b/unisocwcn/sdio/sdio_v3.c
+@@ -129,7 +129,7 @@ static void sdiohal_cp_allow_sleep(enum slp_subsys subsys)
+ {
+ #ifdef CONFIG_WCN_SLP
+ #ifdef CONFIG_CPLOG_DEBUG
+-	sdiohal_info("%s entry\n", __func__);
++	sdiohal_debug("%s entry\n", __func__);
+ #endif
+ 	slp_mgr_drv_sleep(subsys, true);
+ #endif
+@@ -139,7 +139,7 @@ static void sdiohal_cp_sleep_wakeup(enum slp_subsys subsys)
+ {
+ #ifdef CONFIG_WCN_SLP
+ #ifdef CONFIG_CPLOG_DEBUG
+-	sdiohal_info("%s entry\n", __func__);
++	sdiohal_debug("%s entry\n", __func__);
+ #endif
+ 	slp_mgr_drv_sleep(subsys, false);
+ 	slp_mgr_wakeup(subsys);
+diff --git a/unisocwifi/cfg80211.c b/unisocwifi/cfg80211.c
+index 997caaa..c3b6f8b 100644
+--- a/unisocwifi/cfg80211.c
++++ b/unisocwifi/cfg80211.c
+@@ -1561,9 +1561,9 @@ static int sprdwl_cfg80211_get_station(struct wiphy *wiphy,
+ 	if (vif->mode == SPRDWL_MODE_AP || vif->mode == SPRDWL_MODE_P2P_GO)
+ 		return sprdwl_ap_get_station(vif, mac, sinfo);
+ 
+-	sinfo->filled |= BIT(NL80211_STA_INFO_TX_BYTES) |
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64) |
+ 			 BIT(NL80211_STA_INFO_TX_PACKETS) |
+-			 BIT(NL80211_STA_INFO_RX_BYTES) |
++			 BIT_ULL(NL80211_STA_INFO_RX_BYTES64) |
+ 			 BIT(NL80211_STA_INFO_RX_PACKETS);
+ 	sinfo->tx_bytes = wdev->netdev->stats.tx_bytes;
+ 	sinfo->tx_packets = wdev->netdev->stats.tx_packets;
+@@ -1660,9 +1660,9 @@ static int sprdwl_cfg80211_get_station(struct wiphy *wiphy,
+ 	if (vif->mode == SPRDWL_MODE_AP || vif->mode == SPRDWL_MODE_P2P_GO)
+ 		return sprdwl_ap_get_station(vif, mac, sinfo);
+ 
+-	sinfo->filled |= BIT(NL80211_STA_INFO_TX_BYTES) |
++	sinfo->filled |= BIT_ULL(NL80211_STA_INFO_TX_BYTES64) |
+ 			 BIT(NL80211_STA_INFO_TX_PACKETS) |
+-			 BIT(NL80211_STA_INFO_RX_BYTES) |
++			 BIT_ULL(NL80211_STA_INFO_RX_BYTES64) |
+ 			 BIT(NL80211_STA_INFO_RX_PACKETS);
+ 	sinfo->tx_bytes = ndev->stats.tx_bytes;
+ 	sinfo->tx_packets = ndev->stats.tx_packets;

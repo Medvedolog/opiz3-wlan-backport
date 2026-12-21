@@ -1,0 +1,260 @@
+From 74baabf334f8b2d8d11d981fff4e72c85d249128 Mon Sep 17 00:00:00 2001
+From: lukaszsobala <lsobala1@gmail.com>
+Date: Tue, 27 Oct 2026 23:53:21 +0100
+Subject: [PATCH] unisocwifi: make room for IGTK keys in the per-vif key table
+
+The driver advertises AES-CMAC, so cfg80211 hands it IGTK keys with
+key_index 4 or 5 when the AP uses protected management frames. The
+per-vif key table only had slots 0-3, so add_key wrote past the end of
+vif->key[pairwise] and vif->key_len[pairwise]. For a group IGTK this
+overwrote the stored pairwise key slot 0. Kernel 7.3 catches it as:
+
+  memcpy: detected field-spanning write (size 16) of single field
+  "vif->key[pairwise][key_index]" at cfg80211.c:727 (size 0)
+
+Size the table for indices 0-5 and reject anything outside it, or a key
+longer than WLAN_MAX_KEY_LEN, before copying. The WEP index check in
+connect used ARRAY_SIZE() of the table; pin it to SPRDWL_MAX_KEY_INDEX
+so WEP stays limited to indices 0-3.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+From 5b6a686afea6bce7f15aa5630654bdace91309d8 Mon Sep 17 00:00:00 2001
+From: lukaszsobala <lsobala1@gmail.com>
+Date: Wed, 28 Oct 2026 23:59:53 +0100
+Subject: [PATCH] unisocwifi: let del_key clear the IGTK slots
+
+0d03836 made room for IGTK keys (indices 4-5) in the key table, but
+del_key still rejected any index above 3 with -ENOENT, so an IGTK was
+never cleared from the table or the firmware.
+
+Move the three version-specific del_key bodies into one helper that
+accepts all six slots. Deleting an IGTK no longer resets the pairwise
+and group ciphers, which describe the data keys. Deleting an empty slot
+is normal (wpa_supplicant clears every slot on disconnect), so log it at
+debug level instead of as an error.
+
+set_default_key keeps rejecting indices above 3: the default
+management key has its own operation, which the driver does not
+implement.
+
+Tested: on disconnect, wpa_supplicant's deletes of slots 0-5 are all
+accepted, with no out-of-bounds errors. The access point used did not
+install an IGTK, so clearing a populated IGTK slot was not exercised.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+From f88cd0d25ff624d853886c2db49963a32042d1ce Mon Sep 17 00:00:00 2001
+From: lukaszsobala <lsobala1@gmail.com>
+Date: Thu, 29 Oct 2026 01:24:12 +0100
+Subject: [PATCH] unisocwifi: send IGTK keys without touching the data-cipher
+ state
+
+An IGTK (key index 4-5) went through the data-key path: it was only
+sent when a key in slots 0-3 was already stored, and it overwrote
+prwise_crypto and grp_crypto with AES-CMAC. Normally the group key is
+installed first, so the key was sent; otherwise it was silently dropped.
+
+Send IGTK keys to the firmware directly with their own cipher.
+
+Reported by CodeRabbit.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/unisocwifi/cfg80211.c b/unisocwifi/cfg80211.c
+index 7629ee8..0abb38a 100644
+--- a/unisocwifi/cfg80211.c
++++ b/unisocwifi/cfg80211.c
+@@ -726,6 +726,14 @@ static int sprdwl_add_cipher_key(struct sprdwl_vif *vif, bool pairwise,
+ 	wl_ndev_log(L_DBG, vif->ndev, "%s %s key_index %d\n", __func__,
+ 		    pairwise ? "pairwise" : "group", key_index);
+ 
++	/* IGTK (4-5) protects management frames: not a data cipher */
++	if (key_index > SPRDWL_MAX_KEY_INDEX)
++		return sprdwl_add_key(vif->priv, vif->ctx_id,
++				      vif->key[pairwise][key_index],
++				      vif->key_len[pairwise][key_index],
++				      pairwise, key_index, key_seq,
++				      sprdwl_parse_cipher(cipher), mac_addr);
++
+ 	if (vif->key_len[pairwise][0] || vif->key_len[pairwise][1] ||
+ 	    vif->key_len[pairwise][2] || vif->key_len[pairwise][3]) {
+ 		*cipher_ptr = vif->prwise_crypto = sprdwl_parse_cipher(cipher);
+@@ -748,6 +756,10 @@ static int sprdwl_cfg80211_add_key(struct wiphy *wiphy, struct wireless_dev *wde
+ {
+ 	struct sprdwl_vif *vif = netdev_priv(wdev->netdev);
+ 
++	if (key_index >= SPRDWL_NUM_KEY_SLOTS ||
++	    params->key_len > WLAN_MAX_KEY_LEN)
++		return -EINVAL;
++
+ 	vif->key_index[pairwise] = key_index;
+ 	vif->key_len[pairwise][key_index] = params->key_len;
+ 	memcpy(vif->key[pairwise][key_index], params->key, params->key_len);
+@@ -770,6 +782,10 @@ static int sprdwl_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev,
+ {
+ 	struct sprdwl_vif *vif = netdev_priv(ndev);
+ 
++	if (key_index >= SPRDWL_NUM_KEY_SLOTS ||
++	    params->key_len > WLAN_MAX_KEY_LEN)
++		return -EINVAL;
++
+ 	vif->key_index[pairwise] = key_index;
+ 	vif->key_len[pairwise][key_index] = params->key_len;
+ 	memcpy(vif->key[pairwise][key_index], params->key, params->key_len);
+@@ -792,6 +808,10 @@ static int sprdwl_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev,
+ {
+ 	struct sprdwl_vif *vif = netdev_priv(ndev);
+ 
++	if (key_index >= SPRDWL_NUM_KEY_SLOTS ||
++	    params->key_len > WLAN_MAX_KEY_LEN)
++		return -EINVAL;
++
+ 	vif->key_index[pairwise] = key_index;
+ 	vif->key_len[pairwise][key_index] = params->key_len;
+ 	memcpy(vif->key[pairwise][key_index], params->key, params->key_len);
+@@ -808,92 +828,59 @@ static int sprdwl_cfg80211_add_key(struct wiphy *wiphy, struct net_device *ndev,
+ }
+ #endif
+ 
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
+-static int sprdwl_cfg80211_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
+-				   int link_id, u8 key_index, bool pairwise,
+-				   const u8 *mac_addr)
++static int sprdwl_del_cipher_key(struct sprdwl_vif *vif, u8 key_index,
++				 bool pairwise, const u8 *mac_addr)
+ {
+-	struct sprdwl_vif *vif = netdev_priv(wdev->netdev);
+-
+ 	wl_ndev_log(L_DBG, vif->ndev, "%s key_index=%d, pairwise=%d\n",
+ 		    __func__, key_index, pairwise);
+ 
+-	if (key_index > SPRDWL_MAX_KEY_INDEX) {
+-		wl_ndev_log(L_ERR, vif->ndev, "%s key index %d out of bounds!\n", __func__,
+-			   key_index);
++	if (key_index >= SPRDWL_NUM_KEY_SLOTS) {
++		wl_ndev_log(L_ERR, vif->ndev, "%s key index %d out of bounds!\n",
++			    __func__, key_index);
+ 		return -ENOENT;
+ 	}
+ 
++	/* Deleting keys that were never set is normal on disconnect */
+ 	if (!vif->key_len[pairwise][key_index]) {
+-		wl_ndev_log(L_ERR, vif->ndev, "%s key index %d is empty!\n", __func__,
+-			   key_index);
++		wl_ndev_log(L_DBG, vif->ndev, "%s key index %d is empty\n",
++			    __func__, key_index);
+ 		return 0;
+ 	}
+ 
+ 	vif->key_len[pairwise][key_index] = 0;
+-	vif->prwise_crypto = SPRDWL_CIPHER_NONE;
+-	vif->grp_crypto = SPRDWL_CIPHER_NONE;
++	/* Slots 4-5 hold the IGTK; deleting it leaves the data ciphers alone */
++	if (key_index <= SPRDWL_MAX_KEY_INDEX) {
++		vif->prwise_crypto = SPRDWL_CIPHER_NONE;
++		vif->grp_crypto = SPRDWL_CIPHER_NONE;
++	}
+ 
+ 	return sprdwl_del_key(vif->priv, vif->ctx_id, key_index,
+ 			      pairwise, mac_addr);
+ }
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 1, 0)
++static int sprdwl_cfg80211_del_key(struct wiphy *wiphy, struct wireless_dev *wdev,
++				   int link_id, u8 key_index, bool pairwise,
++				   const u8 *mac_addr)
++{
++	return sprdwl_del_cipher_key(netdev_priv(wdev->netdev), key_index, pairwise,
++				     mac_addr);
++}
+ #elif LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)
+ static int sprdwl_cfg80211_del_key(struct wiphy *wiphy, struct net_device *ndev,
+ 				   int link_id, u8 key_index, bool pairwise,
+ 				   const u8 *mac_addr)
+ {
+-	struct sprdwl_vif *vif = netdev_priv(ndev);
+-
+-	wl_ndev_log(L_DBG, ndev, "%s key_index=%d, pairwise=%d\n",
+-		    __func__, key_index, pairwise);
+-
+-	if (key_index > SPRDWL_MAX_KEY_INDEX) {
+-		wl_ndev_log(L_ERR, ndev, "%s key index %d out of bounds!\n", __func__,
+-			   key_index);
+-		return -ENOENT;
+-	}
+-
+-	if (!vif->key_len[pairwise][key_index]) {
+-		wl_ndev_log(L_ERR, ndev, "%s key index %d is empty!\n", __func__,
+-			   key_index);
+-		return 0;
+-	}
+-
+-	vif->key_len[pairwise][key_index] = 0;
+-	vif->prwise_crypto = SPRDWL_CIPHER_NONE;
+-	vif->grp_crypto = SPRDWL_CIPHER_NONE;
+-
+-	return sprdwl_del_key(vif->priv, vif->ctx_id, key_index,
+-			      pairwise, mac_addr);
++	return sprdwl_del_cipher_key(netdev_priv(ndev), key_index, pairwise,
++				     mac_addr);
+ }
+ #else
+ static int sprdwl_cfg80211_del_key(struct wiphy *wiphy, struct net_device *ndev,
+ 				   u8 key_index, bool pairwise,
+ 				   const u8 *mac_addr)
+ {
+-	struct sprdwl_vif *vif = netdev_priv(ndev);
+-
+-	wl_ndev_log(L_DBG, ndev, "%s key_index=%d, pairwise=%d\n",
+-		    __func__, key_index, pairwise);
+-
+-	if (key_index > SPRDWL_MAX_KEY_INDEX) {
+-		wl_ndev_log(L_ERR, ndev, "%s key index %d out of bounds!\n", __func__,
+-			   key_index);
+-		return -ENOENT;
+-	}
+-
+-	if (!vif->key_len[pairwise][key_index]) {
+-		wl_ndev_log(L_ERR, ndev, "%s key index %d is empty!\n", __func__,
+-			   key_index);
+-		return 0;
+-	}
+-
+-	vif->key_len[pairwise][key_index] = 0;
+-	vif->prwise_crypto = SPRDWL_CIPHER_NONE;
+-	vif->grp_crypto = SPRDWL_CIPHER_NONE;
+-
+-	return sprdwl_del_key(vif->priv, vif->ctx_id, key_index,
+-			      pairwise, mac_addr);
++	return sprdwl_del_cipher_key(netdev_priv(ndev), key_index, pairwise,
++				     mac_addr);
+ }
+ #endif
+ 
+@@ -2619,7 +2606,7 @@ static int sprdwl_cfg80211_connect(struct wiphy *wiphy, struct net_device *ndev,
+ 		u32 cipher = sme->crypto.cipher_group;
+ 
+ 		if (!sme->key || sme->key_len > WLAN_MAX_KEY_LEN ||
+-		    sme->key_idx >= ARRAY_SIZE(vif->key[SPRDWL_GROUP])) {
++		    sme->key_idx > SPRDWL_MAX_KEY_INDEX) {
+ 			wl_ndev_log(L_ERR, ndev,
+ 				    "%s invalid key index %d or length %d\n",
+ 				    __func__, sme->key_idx, sme->key_len);
+diff --git a/unisocwifi/sprdwl.h b/unisocwifi/sprdwl.h
+index a6129bd..37bc64a 100644
+--- a/unisocwifi/sprdwl.h
++++ b/unisocwifi/sprdwl.h
+@@ -120,8 +120,10 @@ struct sprdwl_vif {
+ 	u8 prwise_crypto;
+ 	u8 grp_crypto;
+ 	u8 key_index[2];
+-	u8 key[2][4][WLAN_MAX_KEY_LEN];
+-	u8 key_len[2][4];
++	/* Indices 0-3 are GTK/WEP keys, 4-5 are IGTK (management frame protection) */
++#define SPRDWL_NUM_KEY_SLOTS	6
++	u8 key[2][SPRDWL_NUM_KEY_SLOTS][WLAN_MAX_KEY_LEN];
++	u8 key_len[2][SPRDWL_NUM_KEY_SLOTS];
+ 	unsigned long mgmt_reg;
+ 
+ 	/* P2P stuff */

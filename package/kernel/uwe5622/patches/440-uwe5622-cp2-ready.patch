@@ -1,0 +1,190 @@
+From 152062328442f3014b4252060f299f77b650ed74 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 21 Nov 2026 04:02:00 +0000
+Subject: [PATCH] wireless: uwe5622: restart WLAN and Bluetooth after a CP2
+ reset
+
+After a firmware assert or a missed loopcheck ack, the CP2 reset powers
+WLAN and Bluetooth down and nothing powers them up again; both stay dead
+until reboot. The "ready" notification that should follow the reset is
+commented out.
+
+Send it. WLAN probes its device again, which powers the chip up and
+loads the firmware. Bluetooth powers its core up again if it was on,
+sends PSKEY/RF again and then reports an HCI Hardware Error event, so
+the host stack resets the controller. The vendor event sent so far
+(ff 02 57 a5) is meant for the Android Bluetooth HAL; BlueZ ignores it.
+
+Also remove the Bluetooth reset notifier when the driver goes away.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+
+OpenWrt adaptation: WLAN only. After READY use the existing rate-limited hotplug recovery and SDIO unregister/reset from patch 250 instead of a concurrent device_reprobe.
+
+From edab736abc5ca3172491849d0f82356e1a4b691d Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 21 Nov 2026 08:44:10 +0000
+Subject: [PATCH] wireless: uwe5622: clear the bus error state in the CP2 reset
+
+On Allwinner a failed SDIO transfer sets the card dump flag, and a
+failed direct access sets dt_rw_fail as well. start_marlin() and the
+direct accesses then refuse to run, and only a new SDIO probe or the
+"rebootmarlin" procfs command clears the state. Neither happens after a
+CP2 reset, so the restart after a bus error failed and WLAN and
+Bluetooth stayed dead.
+
+Clear both once the reset has powered the chip down, as "rebootmarlin"
+does for the card dump flag.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+
+From ef4ac088ae4cfb468843199e64d57589aacf22d0 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Sat, 21 Nov 2026 10:46:21 +0000
+Subject: [PATCH] wireless: uwe5622: free the AT command buffer when the push
+ fails
+
+at_cmd_send() ignores the result of sprdwcn_bus_push_list(). When the
+push fails, the buffer and its list node are lost. The AT channel has
+five nodes; after five failed sends, for example the loopcheck command
+sent after each SDIO error, no AT command goes out any more and every
+loopcheck ends in a CP2 reset.
+
+Free both and return the error, as mtty_write() does.
+
+Assisted-by: Claude
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+
+diff --git a/unisocwcn/include/marlin_platform.h b/unisocwcn/include/marlin_platform.h
+index b9e23cc..5c06523 100644
+--- a/unisocwcn/include/marlin_platform.h
++++ b/unisocwcn/include/marlin_platform.h
+@@ -84,6 +84,7 @@ enum marlin_wake_host_en {
+ 
+ enum marlin_cp2_status {
+ 	MARLIN_CP2_STS_ASSERTED = 0,
++	MARLIN_CP2_STS_READY,
+ };
+ 
+ enum wcn_hw_type wcn_get_hw_if_type(void);
+diff --git a/unisocwcn/platform/loopcheck.c b/unisocwcn/platform/loopcheck.c
+index df5892c..e3e5d10 100644
+--- a/unisocwcn/platform/loopcheck.c
++++ b/unisocwcn/platform/loopcheck.c
+@@ -26,7 +26,9 @@ static int at_cmd_send(char *buf, unsigned int len)
+ {
+ 	unsigned char *send_buf = NULL;
+ 	struct mbuf_t *head, *tail;
++	int chn = mdbg_proc_ops[MDBG_AT_TX_OPS].channel;
+ 	int num = 1;
++	int ret;
+ 
+ 	WCN_DEBUG("%s len=%d\n", __func__, len);
+ 	if (unlikely(marlin_get_module_status() != true)) {
+@@ -39,15 +41,20 @@ static int at_cmd_send(char *buf, unsigned int len)
+ 		return -ENOMEM;
+ 	memcpy(send_buf + PUB_HEAD_RSV, buf, len);
+ 
+-	if (!sprdwcn_bus_list_alloc(mdbg_proc_ops[MDBG_AT_TX_OPS].channel,
+-				    &head, &tail, &num)) {
+-		head->buf = send_buf;
+-		head->len = len;
+-		head->next = NULL;
+-		sprdwcn_bus_push_list(mdbg_proc_ops[MDBG_AT_TX_OPS].channel,
+-				      head, tail, num);
++	if (sprdwcn_bus_list_alloc(chn, &head, &tail, &num)) {
++		kfree(send_buf);
++		return -ENOMEM;
+ 	}
+-	return 0;
++	head->buf = send_buf;
++	head->len = len;
++	head->next = NULL;
++	ret = sprdwcn_bus_push_list(chn, head, tail, num);
++	if (ret) {
++		head->buf = NULL;
++		sprdwcn_bus_list_free(chn, head, tail, num);
++		kfree(send_buf);
++	}
++	return ret;
+ }
+ 
+ #ifdef CONFIG_WCN_LOOPCHECK
+diff --git a/unisocwcn/platform/wcn_boot.c b/unisocwcn/platform/wcn_boot.c
+index 9fe92de..1d8d71d 100644
+--- a/unisocwcn/platform/wcn_boot.c
++++ b/unisocwcn/platform/wcn_boot.c
+@@ -2943,6 +2943,8 @@ void marlin_cp2_reset(void)
+ 	marlin_dev->first_power_on_flag = 0;
+ 	marlin_set_power(MARLIN_WIFI, false);
+ 	marlin_set_power(MARLIN_BLUETOOTH, false);
++	/* A bus error refuses every power-up until this is cleared */
++	sprdwcn_bus_set_carddump_status(false);
+ }
+ EXPORT_SYMBOL_GPL(marlin_cp2_reset);
+ 
+diff --git a/unisocwcn/platform/wcn_procfs.c b/unisocwcn/platform/wcn_procfs.c
+index 0053f16..550fc0e 100644
+--- a/unisocwcn/platform/wcn_procfs.c
++++ b/unisocwcn/platform/wcn_procfs.c
+@@ -120,7 +120,7 @@ void mdbg_assert_interface(char *str)
+ 	marlin_reset_notify_call(MARLIN_CP2_STS_ASSERTED);
+ 	marlin_cp2_reset();
+ 	msleep(1000);
+-	// marlin_reset_notify_call(MARLIN_CP2_STS_READY);
++	marlin_reset_notify_call(MARLIN_CP2_STS_READY);
+ #endif
+ 
+ }
+@@ -180,7 +180,7 @@ int mdbg_assert_read(int channel, struct mbuf_t *head,
+ 		marlin_reset_notify_call(MARLIN_CP2_STS_ASSERTED);
+ 		marlin_cp2_reset();
+ 		msleep(1000);
+-		// marlin_reset_notify_call(MARLIN_CP2_STS_READY);
++		marlin_reset_notify_call(MARLIN_CP2_STS_READY);
+ #endif
+ 	return 0;
+ }
+diff --git a/unisocwcn/sdio/sdiohal_main.c b/unisocwcn/sdio/sdiohal_main.c
+index 0ce9c14..035536d 100644
+--- a/unisocwcn/sdio/sdiohal_main.c
++++ b/unisocwcn/sdio/sdiohal_main.c
+@@ -1117,6 +1117,8 @@ void sdiohal_set_carddump_status(unsigned int flag)
+ 			(p_data->irq_num > 0))
+ 			disable_irq(p_data->irq_num);
+ 		sdiohal_info("disable rx int for dump\n");
++	} else {
++		p_data->dt_rw_fail = 0;
+ 	}
+ 
+ #if SDIO_DUMP_CHANNEL_DATA
+diff --git a/unisocwifi/wl_core.c b/unisocwifi/wl_core.c
+index 042b321..c8c0e88 100644
+--- a/unisocwifi/wl_core.c
++++ b/unisocwifi/wl_core.c
+@@ -1158,7 +1158,7 @@ static void sprdwl_wifi_reset(void)
+ static int wifi_exception_event(void)
+ {
+ 	char *envp[2];
+-	envp[0] = "CP2-EXCEPTION-EVENT";
++	envp[0] = "UWE5622_RESET=ready";
+ 	envp[1] = NULL;
+ 	kobject_uevent_env(&sprdwl_dev->kobj, KOBJ_CHANGE, envp);
+ 	return 0;
+@@ -1166,8 +1166,12 @@ static int wifi_exception_event(void)
+ 
+ static int wifi_reset_callback(struct notifier_block *nb, unsigned long event, void *v)
+ {
+-	sprdwl_wifi_reset();
+-	wifi_exception_event();
++	/* Let OpenWrt hotplug reset the SDIO host (patch 250).
++	 * Never race a parallel device_reprobe with module removal. */
++	if (event == MARLIN_CP2_STS_ASSERTED)
++		sprdwl_wifi_reset();
++	else if (event == MARLIN_CP2_STS_READY)
++		wifi_exception_event();
+ 	return NOTIFY_OK;
+ }
+ 

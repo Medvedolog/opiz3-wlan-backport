@@ -1,0 +1,65 @@
+From 92d51d4d62ca4ee8803c4b41c6cd90f166c59f07 Mon Sep 17 00:00:00 2001
+From: lukaszsobala <lsobala1@gmail.com>
+Date: Wed, 28 Oct 2026 23:59:53 +0100
+Subject: [PATCH] unisocwifi: report the disconnect before removing a connected
+ interface
+
+Unloading sprdwl_ng (or otherwise removing the interface) while
+connected triggers
+
+  WARNING: net/wireless/core.c:1498 at _cfg80211_unregister_wdev
+
+because the station interface still has a current BSS. The driver only
+reports a disconnect when the firmware's disconnect event arrives, which
+does not happen during teardown. sprdwl_deinit_vif() had code for this,
+but only under SYNC_DISCONNECT, which is never defined, and it called
+cfg80211_disconnected() even while still connecting, where cfg80211
+expects a failed connect result instead.
+
+Call sprdwl_report_disconnection() there unconditionally. It reports a
+failed connect or a disconnect depending on the state, and also stops
+the queue and returns the flow-control credits.
+
+Tested: unloading the old module while connected gives the warning;
+unloading the fixed one does not.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
+diff --git a/unisocwifi/main.c b/unisocwifi/main.c
+index dd78094..26fd59c 100644
+--- a/unisocwifi/main.c
++++ b/unisocwifi/main.c
+@@ -1331,21 +1331,21 @@ static void sprdwl_deinit_vif(struct sprdwl_vif *vif)
+ {
+ 	sprdwl_scan_done(vif, true);
+ 	sprdwl_sched_scan_done(vif, true);
++	/*
++	 * Report the connection as gone before the interface is removed.
++	 * The firmware's disconnect event will not arrive any more, and
++	 * cfg80211 warns about a station interface that still has a BSS
++	 * (_cfg80211_unregister_wdev).
++	 */
++	if (vif->ndev &&
++	    (vif->sm_state == SPRDWL_CONNECTING ||
++	     vif->sm_state == SPRDWL_CONNECTED ||
++	     vif->sm_state == SPRDWL_DISCONNECTING))
++		sprdwl_report_disconnection(vif, WLAN_REASON_DEAUTH_LEAVING);
++
+ 	/* We have to clear all the work which
+ 	 * is belong to the vif we are going to remove.
+ 	 */
+-#ifdef SYNC_DISCONNECT
+-	if (vif->sm_state == SPRDWL_CONNECTING ||
+-	    vif->sm_state == SPRDWL_CONNECTED  ||
+-	    vif->sm_state == SPRDWL_DISCONNECTING)
+-#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 2, 0)
+-		cfg80211_disconnected(vif->ndev, 3,
+-		NULL, 0, false, GFP_KERNEL);
+-#else
+-		cfg80211_disconnected(vif->ndev, 3,
+-		NULL, 0, GFP_KERNEL);
+-#endif
+-#endif
+ 	sprdwl_cancle_work(vif->priv, vif);
+ 
+ 	if (vif->ref > 0) {
