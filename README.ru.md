@@ -2,13 +2,15 @@
 
 **[English version](README.md)**
 
-**[Скачать текущий Pre-release: OpenWrt 25.12.6](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest)**
+**[Скачать тестовую OpenWrt 25.12.7 r32](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.7-test-r32)** · [Предыдущая OpenWrt 25.12.6](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest)
+
+> **r32 проверена только на сборочном стенде.** Нужны испытания на Zero 3, Zero 2W и Zero 2. Для первой проверки используйте запасную microSD.
 
 [Что изменилось](CHANGELOG.ru.md) · [Примечания к выпуску](docs/releases/opiz3-25.12.6-latest.md#по-русски) · [Подписанные пакеты](https://medvedolog.github.io/opiz3-wlan-backport/)
 
 На Orange Pi Zero 3 стоит модуль AW859A (UNISOC UWE5622, SDIO). В основном
 ядре Linux драйвера для него нет, OpenWrt его не поддерживает. Этот
-проект добавляет поддержку встроенного Wi-Fi в **официальный OpenWrt 25.12.6**:
+проект добавляет поддержку встроенного Wi-Fi в **сборки на базе OpenWrt 25.12**:
 2,4 и 5 ГГц, точка доступа и клиент, настройка через LuCI/UCI.
 
 Чем проект отличается от прежних сборок:
@@ -174,13 +176,12 @@ tree.
   Образ уже содержит его ключ и адрес, так что `apk update` и `apk add`
   работают и для официальных репозиториев, и для нашего.
 
-Главная загрузка: [OpenWrt 25.12.6 Pre-release](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest).
-Выбери образ своей платы: `xunlong_orangepi-zero3`, `xunlong_orangepi-zero2`
-или `xunlong_orangepi-zero2w`. Сверь SHA-256 из файла `sha256sums`.
-Для первой проверки 25.12.6 лучше записать образ на отдельную microSD.
-[25.12.5 beta2](../../releases/tag/opiz3-25.12.5-beta2) оставлена для сравнения
-и отката; [старый подписанный фид](https://medvedolog.github.io/opiz3-wlan-backport/) тоже сохранён. Не смешивай пакеты
-ядра 25.12.5 и 25.12.6.
+**[OpenWrt 25.12.7 r32](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.7-test-r32)**: шесть образов (ext4 и squashfs для Zero 3, Zero 2W и Zero 2). Выбирайте точную модель и сверяйте `sha256sums`. Этот выпуск проверен на сборочном стенде, а не на платах.
+
+- В образы встроен [подписанный APK-фид r32](https://medvedolog.github.io/opiz3-wlan-backport/25.12.7-r32/sunxi-cortexa53/packages.adb); есть и [архив фида](https://github.com/Medvedolog/opiz3-wlan-backport/releases/download/opiz3-25.12.7-test-r32/opiz3-25.12.7-r32-signed-feed.tar.gz).
+- [Автономный ImageBuilder r32](https://github.com/Medvedolog/opiz3-wlan-backport/releases/download/opiz3-25.12.7-test-r32/OPiZ-ImageBuilder-25.12.7-r32-offline.tar.zst) включает нужные пакеты. На подготовленной Linux x86_64 запустите `./build-offline.sh all` или укажите одну плату: `zero3`, `zero2w`, `zero2`.
+
+Для сравнения и отката доступны [25.12.6](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest) и [25.12.5 beta2](../../releases/tag/opiz3-25.12.5-beta2). Не смешивайте kmod и фиды разных сборок.
 
 В образе по умолчанию:
 
