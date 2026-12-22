@@ -2,13 +2,15 @@
 
 **[Русская версия / Russian version](README.ru.md)**
 
-**[Download the current pre-release: OpenWrt 25.12.6](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest)**
+**[Download the OpenWrt 25.12.7 r32 test build](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.7-test-r32)** · [Previous OpenWrt 25.12.6 build](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest)
+
+> **r32 has build-time checks only.** Hardware testing is needed on Zero 3, Zero 2W and Zero 2. Use a spare microSD for the first test.
 
 [Changelog](CHANGELOG.md) · [Release notes](docs/releases/opiz3-25.12.6-latest.md) · [Signed packages](https://medvedolog.github.io/opiz3-wlan-backport/)
 
 The Orange Pi Zero 3 has an onboard AW859A module (UNISOC UWE5622, SDIO).
 Mainline Linux has no driver for it and OpenWrt does not support it. This
-repository makes it a working OpenWrt radio on **official OpenWrt 25.12.6**:
+repository makes it a working OpenWrt radio on **builds based on OpenWrt 25.12**:
 2.4 and 5 GHz, AP and client, configured from LuCI/UCI like any other radio.
 
 What sets it apart from earlier builds:
@@ -210,13 +212,12 @@ Each build produces:
   The image ships its key and repository address, so `apk update`
   and `apk add` work for both the official repositories and ours.
 
-Main download: [OpenWrt 25.12.6 pre-release](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest).
-Choose the exact board: `xunlong_orangepi-zero3`, `xunlong_orangepi-zero2`,
-or `xunlong_orangepi-zero2w`. Verify the image using `sha256sums`.
-For your first 25.12.6 test, use a spare microSD card.
-[25.12.5 beta2](../../releases/tag/opiz3-25.12.5-beta2) remains available for
-comparison and rollback, and its [signed feed](https://medvedolog.github.io/opiz3-wlan-backport/) remains online.
-Do not mix 25.12.5 and 25.12.6 kernel packages.
+**[OpenWrt 25.12.7 r32](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.7-test-r32)** has six images: ext4 and squashfs for Zero 3, Zero 2W and Zero 2. Match the exact board and verify `sha256sums`. This build has build-time checks only, not hardware validation.
+
+- The images use the [matching signed r32 APK feed](https://medvedolog.github.io/opiz3-wlan-backport/25.12.7-r32/sunxi-cortexa53/packages.adb); a [feed archive](https://github.com/Medvedolog/opiz3-wlan-backport/releases/download/opiz3-25.12.7-test-r32/opiz3-25.12.7-r32-signed-feed.tar.gz) is also available.
+- The [offline r32 ImageBuilder](https://github.com/Medvedolog/opiz3-wlan-backport/releases/download/opiz3-25.12.7-test-r32/OPiZ-ImageBuilder-25.12.7-r32-offline.tar.zst) contains the required packages. On a prepared Linux x86_64 host, run `./build-offline.sh all` or select one board: `zero3`, `zero2w`, `zero2`.
+
+[25.12.6](https://github.com/Medvedolog/opiz3-wlan-backport/releases/tag/opiz3-25.12.6-latest) and [25.12.5 beta2](../../releases/tag/opiz3-25.12.5-beta2) remain available for comparison and rollback. Do not mix kernel modules or feeds between builds.
 
 The default image includes:
 - LuCI with the Footstrap theme (project palette; paw-print background
