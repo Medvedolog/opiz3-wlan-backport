@@ -1,0 +1,6 @@
+#!/bin/sh
+# The bot's secret file and salt are made on the board, never in the image: a
+# salt built into it would be the same on every board. A package's own
+# post-install step does not run on the board when the package comes with the
+# image. If this fails the file stays and runs again at the next boot.
+/usr/libexec/medvemodem-bot/init-secrets

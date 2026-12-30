@@ -1,0 +1,46 @@
+name: Build the MedveModem image
+
+# The images of this project with MedveModem already in (docs/MEDVEMODEM-IMAGE.ru.md).
+# Nothing of the base is built again: the ImageBuilder of a finished build is
+# taken by its checksum (medvemodem/image.conf). The result stays in the run's
+# artifacts; this workflow makes no release, no tag and no feed.
+
+on:
+  push:
+    branches:
+      - 'medvemodem/**'
+    paths:
+      - 'medvemodem/**'
+      - '.github/workflows/build-medvemodem.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gawk gettext libncurses-dev python3 \
+            python3-setuptools rsync unzip zstd file mtools fdisk jq e2fsprogs squashfs-tools
+
+      - name: Build and check
+        run: medvemodem/build.sh "$RUNNER_TEMP/work"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: medvemodem-images
+          path: ${{ runner.temp }}/work/out/
+          compression-level: 0
+          if-no-files-found: error
