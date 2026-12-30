@@ -30,7 +30,7 @@
 | `medvemodem`, `luci-app-medvemodem` | движок и страницы |
 | `medvemodem-bot`, `luci-app-medvemodem-bot` | Telegram-бот, выключен до ввода токена |
 | `medvemodem-lpac`, `medvemodem-lpac-uqmi` | чтение eSIM и работа с профилями |
-| `luci-i18n-*-ru` | русский язык LuCI: основа, межсетевой экран, пакеты, Travelmate |
+| `luci-i18n-*-ru` | русский язык LuCI: основа, межсетевой экран, пакеты, Travelmate. Берётся свежая версия на день сборки (подпись OpenWrt проверяется): старые версии пакетов OpenWrt не хранит |
 
 Все зависимости MedveModem уже есть в основе. Язык LuCI выбирается по браузеру.
 

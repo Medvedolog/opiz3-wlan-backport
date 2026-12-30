@@ -27,7 +27,7 @@ cd "$work/ib"
 
 # the base as it was released, before anything is added
 ./build-offline.sh verify
-# the packages from OpenWrt's feeds match the signed indexes
+# the packages from OpenWrt's feeds match the feeds' signed index
 python3 "$here/fetch-extra.py" $EXTRA_PACKAGES
 python3 offline/check.py
 # MedveModem's are covered by the archive's checksum
